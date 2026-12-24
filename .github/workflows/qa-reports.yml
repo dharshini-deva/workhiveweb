@@ -1,0 +1,145 @@
+name: WorkHive QA, Security & Load Reports
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qa-suite:
+    name: Selenium E2E, PHP Security Audit & Load Test
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: workhive
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      VITE_API_BASE_URL: /api
+      VITE_BACKEND_ORIGIN: http://127.0.0.1:8000
+      VITE_MEDIA_BASE_URL: /uploads
+      LOAD_WEB_URL: http://127.0.0.1:5173
+      LOAD_API_URL: http://127.0.0.1:8000
+      LOAD_CONCURRENCY: '10'
+      LOAD_REQUESTS: '40'
+      E2E_BASE_URL: http://127.0.0.1:5173
+      HEADLESS: 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: mysqli, json, mbstring, fileinfo
+
+      - name: Setup Chrome for Selenium
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Import workhive.sql and seed ephemeral CI admin user
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq default-mysql-client
+          mysql -h 127.0.0.1 -u root workhive < workhive.sql
+          CI_EMAIL="ci-admin@workhive.local"
+          CI_PASS="ci-$(openssl rand -hex 8)"
+          mysql -h 127.0.0.1 -u root workhive -e "INSERT INTO users (role, full_name, email, password, phone, is_active, created_by, created_at, profile_image, resume_file, dob) VALUES ('Admin', 'CI Admin', '${CI_EMAIL}', '${CI_PASS}', '9999999999', 1, 0, NOW(), '', '', '2000-01-01');"
+          echo "E2E_ADMIN_EMAIL=${CI_EMAIL}" >> "$GITHUB_ENV"
+          echo "E2E_ADMIN_PASSWORD=${CI_PASS}" >> "$GITHUB_ENV"
+
+      - name: Configure config.php host for TCP MySQL in CI
+        run: |
+          sed -i 's/\$host = "localhost";/\$host = "127.0.0.1";/' config.php
+
+      - name: Start PHP backend server
+        run: |
+          PHP_CLI_SERVER_WORKERS=4 nohup php -S 127.0.0.1:8000 -t . > /tmp/php-server.log 2>&1 &
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8000/admin_fetch_users.php >/dev/null; then
+              echo "PHP backend ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/php-server.log
+          exit 1
+
+      - name: Install web-app dependencies and build
+        working-directory: web-app
+        run: |
+          rm -rf node_modules
+          npm ci || npm install
+          npm run build
+
+      - name: Start Vite dev server (with API proxy)
+        working-directory: web-app
+        run: |
+          nohup npm run dev -- --host 127.0.0.1 --port 5173 > /tmp/vite-server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:5173/ >/dev/null; then
+              echo "Web app ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat /tmp/vite-server.log
+          exit 1
+
+      - name: Install test dependencies
+        working-directory: tests
+        run: npm install
+
+      - name: Run Backend PHP Static Vulnerability Audit
+        working-directory: tests
+        run: npm run test:security
+
+      - name: Run Node.js Load Test
+        working-directory: tests
+        run: npm run test:load
+
+      - name: Run Selenium E2E Tests (Headless Chrome)
+        id: e2e
+        continue-on-error: true
+        working-directory: tests
+        run: npm run test:e2e
+
+      - name: Generate Combined Master Excel Report
+        if: always()
+        working-directory: tests
+        run: npm run report:combined
+
+      - name: Upload Excel Reports as GitHub Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workhive-excel-reports
+          path: tests/reports/*.xlsx
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Enforce E2E test result
+        if: steps.e2e.outcome == 'failure'
+        run: |
+          echo "One or more Selenium E2E tests failed. Download workhive-excel-reports artifact for details."
+          exit 1
