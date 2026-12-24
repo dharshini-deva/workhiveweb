@@ -3,7 +3,7 @@
 
 include "config.php";
 header("Content-Type: application/json");
-
+//
 // 🔴 DEBUG (remove in production)
 ini_set('display_errors', 1);
 ini_set('display_startup_errors', 1);
@@ -37,24 +37,24 @@ if (
 }
 
 // ✅ Sanitize inputs
-$user_id     = intval($data['user_id']);
-$title       = mysqli_real_escape_string($conn, trim($data['title']));
+$user_id = intval($data['user_id']);
+$title = mysqli_real_escape_string($conn, trim($data['title']));
 $description = mysqli_real_escape_string($conn, trim($data['description'] ?? ""));
 
 // Dates & Times
-$start_date  = $data['start_date'];   // yyyy-mm-dd
-$end_date    = !empty($data['end_date']) ? $data['end_date'] : $start_date; // ✅ Custom End Date
-$start_time  = $data['start_time'];   // HH:mm:ss
-$end_time    = $data['end_time'];
+$start_date = $data['start_date'];   // yyyy-mm-dd
+$end_date = !empty($data['end_date']) ? $data['end_date'] : $start_date; // ✅ Custom End Date
+$start_time = $data['start_time'];   // HH:mm:ss
+$end_time = $data['end_time'];
 
 // Optional fields
 $day_id = isset($data['day_id']) && intval($data['day_id']) > 0
-            ? intval($data['day_id'])
-            : 0;
+    ? intval($data['day_id'])
+    : 0;
 
 $repeat_everyday = isset($data['repeat_everyday'])
-                    ? intval($data['repeat_everyday'])
-                    : 0;
+    ? intval($data['repeat_everyday'])
+    : 0;
 
 // 📝 SQL Insert
 $sql = "
